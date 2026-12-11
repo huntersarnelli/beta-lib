@@ -63,7 +63,7 @@ Singular 4.4 or later, with its standard libraries `primdec.lib`, `elim.lib`, `h
 
 H. Sarnelli, *beta.lib: exact computation of Massey's β-invariant in Singular* (the note in [`note/`](note/)).
 
-The closed formula used by `betaQH` is Theorem C of H. Sarnelli, *Massey's β-invariant of weighted homogeneous functions on ℂ³* (in preparation).
+The closed formula used by `betaQH` is Theorem C of H. Sarnelli, *Massey's β-invariant of weighted homogeneous functions on ℂ³*, preprint, [github.com/huntersarnelli/beta-qh](https://github.com/huntersarnelli/beta-qh).
 
 ## License
 
