@@ -1,0 +1,199 @@
+\documentclass[11pt]{amsart}
+\usepackage{amssymb,amsmath,booktabs,hyperref}
+\newtheorem{thm}{Theorem}[section]
+\newtheorem{prop}[thm]{Proposition}
+\newtheorem{lem}[thm]{Lemma}
+\theoremstyle{definition}
+\newtheorem{defn}[thm]{Definition}
+\newtheorem{rem}[thm]{Remark}
+\newcommand{\C}{\mathbb{C}}
+\newcommand{\Q}{\mathbb{Q}}
+\newcommand{\PP}{\mathbb{P}}
+\newcommand{\cO}{\mathcal{O}}
+\newcommand{\lib}{\texttt{beta.lib}}
+
+\title[Computing Massey's $\beta$-invariant]{\texttt{beta.lib}: exact computation of Massey's $\beta$-invariant in \textsc{Singular}}
+\author{H.~Sarnelli}
+% Affiliation, acknowledgements and any required disclosure of computer/AI assistance: to be added by the author.
+\date{\today}
+
+\begin{document}
+\begin{abstract}
+We describe \lib, a \textsc{Singular} library that computes Massey's $\beta$-invariant of a hypersurface germ with one-dimensional critical locus, together with the Lê numbers $\lambda^0,\lambda^1$, the components of the critical locus, their numbers of analytic branches and their transversal Milnor numbers. All quantities are computed exactly over $\Q$. The only random choices are a linear form and some plane projections. Each is accepted only after an exact test, so a bad choice produces a reported failure, not a wrong value. For weighted homogeneous germs on $\C^3$ with pairwise coprime weights, the library also evaluates a closed formula that needs no polar curve. We describe the algorithms, prove that their output is correct, and report tests and timings.
+\end{abstract}
+\maketitle
+
+%=====================================================================
+\section{Introduction}
+Let $f:(\C^{n+1},0)\to(\C,0)$, $n\ge2$, be a germ whose critical locus $\Sigma f$ has dimension one at $0$. Massey \cite{Massey} introduced an integer $\beta_f\ge0$, built from the Lê numbers of $f$ and the transversal Milnor numbers along $\Sigma f$, and conjectured that $\beta_f=0$ implies that $\Sigma f$ is smooth. The conjecture is equivalent to a conjecture of Fern\'andez de Bobadilla \cite{HeplerMassey}. Testing it, or computing $\beta_f$ for families of examples, requires several computations that are routine individually but easy to get wrong together: a decomposition of $\Sigma f$, a polar curve, intersection numbers at $0$, and the number of analytic branches of each component.
+
+\lib\ performs these steps for polynomial $f$ with rational coefficients. Its design goal is that every returned value is exact. Random choices are only used to find coordinates in which the computation is possible, and each choice is certified by an exact test before it is used (Section~\ref{sec:direct}). For weighted homogeneous $f$ on $\C^3$ with pairwise coprime weights, a closed formula from \cite{SarnelliQH} gives $\beta_f$ from a single transversal Milnor number (Section~\ref{sec:qh}).
+
+\emph{Related software.} The Python package \texttt{helmer-strat} \cite{helmer} computes Lê numbers at a general point of a stratum, among many other local invariants, by a Monte Carlo method modulo random primes. It does not return $\beta_f$. To obtain $\beta_f$ from Lê numbers one still needs the transversal Milnor numbers and the branch structure of $\Sigma f$. To our knowledge, no other public implementation computes $\beta_f$ directly. We have not made a systematic comparison with \texttt{helmer-strat}.
+
+%=====================================================================
+\section{Background}\label{sec:bg}
+We follow \cite{Massey} and \cite{HeplerMassey}. Choose linear coordinates $(z_0,\dots,z_n)$ such that the restriction $f|_{V(z_0)}$ has an isolated critical point at $0$. Then $V(\partial f/\partial z_1,\dots,\partial f/\partial z_n)$ is purely one-dimensional at $0$ and is cut properly by $V(z_0)$ \cite[\S2]{Massey}. As a cycle at $0$ it splits as $\Gamma^1+\Lambda^1$, where the polar curve $\Gamma^1$ consists of the components not contained in $\Sigma f$, and
+\[\Lambda^1=\sum_C\mathring\mu_C\,[C],\]
+the sum running over the irreducible components $C$ of the germ $(\Sigma f,0)$, with $\mathring\mu_C$ the Milnor number of $f$ restricted to a generic transversal slice at a point of $C\setminus0$. The Lê numbers are $\lambda^0=(\Gamma^1\cdot V(\partial f/\partial z_0))_0$ and $\lambda^1=(\Lambda^1\cdot V(z_0))_0$, and
+\begin{equation}\label{eq:beta}
+\beta_f=\lambda^0-\lambda^1+\sigma_f,\qquad \sigma_f=\sum_C\mathring\mu_C
+\end{equation}
+\cite[Def.~3.1]{Massey}. The value of $\beta_f$ does not depend on $z_0$, provided $f|_{V(z_0)}$ has an isolated critical point \cite[Rem.~3.2]{Massey}, \cite[Rem.~2.6]{HeplerMassey}. We also use \cite[Prop.~2.4]{HeplerMassey}:
+\begin{equation}\label{eq:lam1}
+\mu_0\big(f|_{V(z_0)}\big)=(\Gamma^1\cdot V(z_0))_0+\lambda^1 .
+\end{equation}
+Note that $\sigma_f$ counts the components of the \emph{germ} $(\Sigma f,0)$, that is, its analytic branches at $0$. A component of $\Sigma f$ that is irreducible over $\Q$ may have several branches at $0$.
+
+%=====================================================================
+\section{The general method}\label{sec:direct}
+The procedure \texttt{betaDirect(f[,B,P,K])} works in the local ring $\cO=\Q[z]_{(z)}$, using \textsc{Singular}'s local orderings \cite{GreuelPfister}. Saturations and primary decompositions are computed in the polynomial ring and then localized.
+
+\begin{enumerate}
+\item \emph{Coordinates.} Replace $z_0$ by a random linear form with small integer coefficients, keeping the other coordinates. Put $J'=(\partial f/\partial z_1,\dots,\partial f/\partial z_n)$ and compute $\mu_S=\dim_\Q\cO/(J'+(z_0))$. If $\mu_S=\infty$, stop with a failure.
+\item \emph{Components.} Compute the minimal associated primes of the Jacobian ideal over $\Q$ \cite{GTZ}, and keep the one-dimensional primes $K_1,\dots,K_s$ (they pass through $0$ after localization). Alternatively the user supplies them; each is then checked to be a prime ideal, to be one-dimensional, and to contain the Jacobian ideal. Put $R=K_1\cap\dots\cap K_s$.
+\item \emph{Polar curve and Lê numbers.} Compute $G=J':R^\infty$, $\lambda^0=\dim_\Q\cO/(G+(\partial f/\partial z_0))$ and $\gamma=\dim_\Q\cO/(G+(z_0))$. If either is infinite, stop with a failure. Put $\lambda^1=\mu_S-\gamma$.
+\item \emph{Transversal Milnor numbers.} For each $K=K_j$ let $m_K=\dim_\Q\cO/(K+(z_0))$, and require $m_K=\operatorname{mult}_0V(K)$. If $s=1$, put $\mathring\mu_K=\lambda^1/m_K$. Otherwise compute $Q_K=J':(G\cap\bigcap_{i\ne j}K_i)^\infty$ and put $\mathring\mu_K=\dim_\Q\cO/(Q_K+(z_0))/m_K$. Require $\sum_K m_K\mathring\mu_K=\lambda^1$.
+\item \emph{Branches.} For each $K$, choose a random linear projection $\pi$ to a plane and let $h$ generate the ideal of $\pi(V(K))$. Accept $\pi$ only if $\pi^{-1}(0)\cap V(K)=\{0\}$, the kernel of $\pi$ meets the tangent cone of $V(K)$ at $0$ only in $0$, and $\operatorname{ord}_0h=\operatorname{mult}_0V(K)$. Then put $r_K=2\delta(h)-\mu(h)+1$, the number of branches of $h$ at $0$ \cite{Milnor}. Retry up to six times.
+\item \emph{Output.} $\sigma_f=\sum_Kr_K\mathring\mu_K$ and $\beta_f=\lambda^0-\lambda^1+\sigma_f$.
+\end{enumerate}
+
+The correctness proof combines known results with three short lemmas. We use the following standard facts, for an ideal $I\subset\cO$ and $h\in\cO$.
+\begin{enumerate}
+\item[(F1)] Standard bases for a local ordering compute $\dim_\Q\cO/I$, and saturations may be computed in the polynomial ring and then localized \cite{GreuelPfister}.
+\item[(F2)] If $V(R)$ is a curve through $0$, then $I:R^\infty$ is the intersection of the primary components of $I$ whose zero sets are not contained in $V(R)$. In particular it has no component supported at $0$. So if it has dimension one, $\cO/(I:R^\infty)$ is Cohen--Macaulay.
+\item[(F3)] If $\cO/I$ is Cohen--Macaulay of dimension one and $\dim_\Q\cO/(I+(h))<\infty$, then $h$ is a nonzerodivisor on $\cO/I$, and $\dim_\Q\cO/(I+(h))$ is the intersection number at $0$ of the cycle of $I$ with $V(h)$ \cite{Fulton}.
+\end{enumerate}
+
+\begin{lem}\label{lem:missing}
+Suppose $f|_{V(z_0)}$ has an isolated critical point at $0$. Let $K_1,\dots,K_s$ be one-dimensional primes with $V(K_i)\subset\Sigma f$, and put $R=\bigcap K_i$ and $G=J':R^\infty$. If $\Sigma f$ has a component through $0$ that is not one of the $V(K_i)$, then $\dim_\Q\cO/(G+(\partial f/\partial z_0))=\infty$.
+\end{lem}
+\begin{proof}
+Let $P$ be the prime of such a component. Then $J'\subset P$, and $\partial f/\partial z_0\in P$. No $K_i$ is contained in $P$, since both are one-dimensional primes and $K_i\ne P$. Hence $R\not\subset P$, so localizing at $P$ gives $G\cO_P=J'\cO_P\subset P\cO_P$, and $G\subset P$. Thus $G+(\partial f/\partial z_0)\subset P$, and $\cO/P$ has dimension one.
+\end{proof}
+
+\begin{lem}\label{lem:branches-mu}
+Let $K\subset\Q[z]$ be a prime with $V(K)$ a curve through $0$ contained in $\Sigma f$. Then all branches of $V(K)$ at $0$ have the same transversal Milnor number.
+\end{lem}
+\begin{proof}
+Over $\C$, $V(K)$ is a union of irreducible curves $C_1,\dots,C_t$, permuted transitively by $\mathrm{Gal}(\bar\Q/\Q)$. On each $C_j$ the transversal Milnor number is constant outside a finite set, so every branch of $C_j$ at $0$ carries its generic value. This generic value is the dimension of a Jacobian algebra, an algebraic invariant. A Galois automorphism fixes $f$, so it preserves this value, and the generic values on the $C_j$ agree.
+\end{proof}
+
+\begin{lem}\label{lem:proj}
+Let $X$ be a curve germ at $0\in\C^{n+1}$ with multiplicity $m$, and let $\pi:\C^{n+1}\to\C^2$ be linear. Suppose $\pi^{-1}(0)\cap X=\{0\}$ and $\ker\pi$ meets the tangent cone of $X$ only in $0$. Let $h$ be a reduced equation of $\pi(X)$ at $0$. If $\operatorname{ord}_0h=m$, then $\pi$ maps distinct branches of $X$ birationally onto distinct branches of $\pi(X)$. So $X$ and $\pi(X)$ have the same number of branches.
+\end{lem}
+\begin{proof}
+Let $B$ be a branch of $X$ and $L$ a general line through $0$ in $\C^2$. By the projection formula, $\deg(\pi|_B)\operatorname{mult}_0\pi(B)=(B\cdot\pi^{-1}(L))_0$ \cite{Fulton}. Since $\ker\pi$ contains no tangent line of $B$, neither does the general hyperplane $\pi^{-1}(L)$, so this number is $\operatorname{mult}_0B$. Summing over the branches gives $\sum_B\deg(\pi|_B)\operatorname{mult}_0\pi(B)=m$. On the other hand, $\operatorname{ord}_0h$ is the sum of $\operatorname{mult}_0D$ over the distinct branches $D$ of $\pi(X)$. Each $D$ is $\pi(B)$ for at least one $B$, because $\pi^{-1}(0)\cap X=\{0\}$. So $\operatorname{ord}_0h\le m$, with equality only if every $\deg(\pi|_B)$ is $1$ and distinct branches have distinct images.
+\end{proof}
+
+\begin{prop}\label{prop:direct}
+If \texttt{betaDirect} returns the status \texttt{ok}, then the returned values of $\beta_f$ and $\sigma_f$ are correct. So are $\lambda^0$ and $\lambda^1$ for the linear form $z_0$ used, and the number of branches and the transversal Milnor number of each component. Moreover, $\Sigma f$ is smooth at $0$ if and only if there is a single component and $m_K=1$.
+\end{prop}
+\begin{proof}
+Each output is matched with the corresponding quantity by a cited result or a lemma above, whose hypotheses the program checks.
+\begin{itemize}
+\item $\mu_S<\infty$ is Massey's hypothesis on $z_0$ (Section~\ref{sec:bg}). It also gives $\dim_0\Sigma f\le1$, since $\Sigma f\cap V(z_0)\subset\Sigma(f|_{V(z_0)})$.
+\item The components are minimal associated primes, computed exactly \cite{GTZ}. Supplied components are checked to be primes inside $\Sigma f$. They are complete, by Lemma~\ref{lem:missing}, since $\lambda^0<\infty$. So $V(R)=\Sigma f$ near $0$.
+\item By (F2), the cycle of $G$ consists of the components of $V(J')$ not contained in $\Sigma f$, which is $\Gamma^1$ \cite[\S2]{Massey}. By (F3), $\lambda^0$ and $\gamma=(\Gamma^1\cdot V(z_0))_0$ are correct. Then $\lambda^1=\mu_S-\gamma$ by \eqref{eq:lam1}.
+\item The cycle of $V(J')$ along $V(K)$ is $\mathring\mu_K[V(K)]$, by $\Lambda^1=\sum_C\mathring\mu_C[C]$ and Lemma~\ref{lem:branches-mu}. By (F2) and (F3), $\dim_\Q\cO/(Q_K+(z_0))=\mathring\mu_Km_K$. If $s=1$, then $\lambda^1=\mathring\mu_Km_K$.
+\item The program checks that $V(K)$ meets $\pi^{-1}(0)$ only at $0$, globally, so $h$ is a reduced equation of the image germ. Then $r_K$ is correct by Lemma~\ref{lem:proj} and Milnor's formula $\mu=2\delta-r+1$ \cite{Milnor}.
+\item $\sigma_f=\sum_Kr_K\mathring\mu_K$ by Lemma~\ref{lem:branches-mu}, and $\beta_f$ is \eqref{eq:beta}.
+\item Since $m_K=\operatorname{mult}_0V(K)$ is checked, $m_K=1$ holds if and only if $V(K)$ is smooth at $0$.\qedhere
+\end{itemize}
+\end{proof}
+
+\begin{rem}
+The tangent-cone hypothesis in Lemma~\ref{lem:proj} cannot be dropped. The curve $V(y-x^2,\,z^2-2x^6)$ is irreducible over $\Q$ and has the two branches $z=\pm\sqrt2\,x^3$, both tangent to the $x$-axis. Projection along the $x$-axis maps both onto the cusp $z^2=2y^3$, and $\operatorname{ord}_0h=2=m$. This example is part of the test suite.
+\end{rem}
+
+The library also contains \texttt{betaSure}, which runs \texttt{betaDirect} in two independent random coordinate systems and compares the results, and \texttt{betaLI}, which checks the output against the Lê--Iomdin formula $\mu(f+z_0^N)=\lambda^0+(N-1)\lambda^1$ for $N\gg0$ \cite{MasseyLNM}. By Proposition~\ref{prop:direct} these are not needed for correctness. They serve as independent checks of the implementation.
+
+%=====================================================================
+\section{Weighted homogeneous germs on $\C^3$}\label{sec:qh}
+Let $f\in\Q[x_1,x_2,x_3]$ be weighted homogeneous of degree $d$ for pairwise coprime weights $w=(w_1,w_2,w_3)$. Suppose $\Sigma f$ is the closure of a single $\C^*$-orbit $\{t\cdot\hat p\}$, where $\hat p$ has at least two nonzero coordinates. Then \cite[Theorem~C]{SarnelliQH}
+\begin{equation}\label{eq:qh}
+\beta_f=\prod_{i=1}^3\Big(\frac d{w_i}-1\Big)-(d-1)\,\mathring\mu .
+\end{equation}
+The procedure \texttt{betaQH(f,w)} verifies these hypotheses and evaluates \eqref{eq:qh}. It makes no random choices.
+\begin{enumerate}
+\item Check that the weights are pairwise coprime and that $f$ is weighted homogeneous for $w$.
+\item Compute the minimal associated primes of the Jacobian ideal over $\Q$. Require exactly one of dimension one, say $K$, and none of larger dimension.
+\item Let $I$ be the set of $i$ with $x_i\notin K$. Require $|I|\ge2$, and let $i\in I$ have the smallest weight. Require $\dim_\Q\Q[x]/(K+(x_i-1))=w_i$.
+\item In the chart $x_i=1$, let $g=f|_{x_i=1}$ and let $S=V(K)\cap\{x_i=1\}$. Compute the total Milnor number $M_S$ of $g$ at the points of $S$, as the length of $\Q[x]/J(g)$ along $S$. Then $\mathring\mu=M_S/w_i$, and \eqref{eq:qh} is evaluated in exact integer arithmetic.
+\end{enumerate}
+
+\begin{prop}\label{prop:qh}
+If \texttt{betaQH} returns the status \texttt{ok}, the returned value is $\beta_f$.
+\end{prop}
+\begin{proof}
+A complex orbit $\{t\cdot\hat p\}$ in $V(K)$ has the same support as every other, because the components of $V(K)$ over $\C$ are Galois conjugate. Since $|I|\ge2$ and the weights are pairwise coprime, $\hat p$ has trivial stabilizer in $\C^*$. So each orbit meets $\{x_i=1\}$ in exactly $w_i$ points. The intersection is transversal, because the orbit is tangent to the Euler vector field, whose $x_i$-component is $w_ix_i\ne0$. So $K+(x_i-1)$ is radical, and Step~3 says that $V(K)$ is a single orbit closure. Hence the hypotheses of \eqref{eq:qh} hold.
+
+Near a point $q\in S$, the map $(t,y)\mapsto t\cdot y$ from $\C^*\times\{x_i=1\}$ to $\C^3$ is a local biholomorphism at $(1,q)$, and $f(t\cdot y)=t^dg(y)$. So $f$ is contact equivalent near $q$ to $g$, viewed as a function of $(t,y)$. Restricting to a transversal slice shows $\mathring\mu=\mu_q(g)$, and this holds for each of the $w_i$ points of $S$.
+
+The length of $\Q[x]/J(g)$ along $S$ is computed as $\dim\Q[x]/J(g)-\dim\Q[x]/(J(g):I_S^\infty)$ when $J(g)$ is zero-dimensional. Otherwise it is computed as the stable value of $\dim\Q[x]/(J(g)+I_S^N)$, $N=1,2,\dots$; the sequence is stable once two consecutive values agree, by Nakayama's lemma.
+\end{proof}
+
+%=====================================================================
+\section{Tests}\label{sec:tests}
+The test suite has three files. Each line prints \texttt{PASS} or \texttt{FAIL}.
+\begin{itemize}
+\item \texttt{validate.sing} (19 cases). Examples from \cite{Massey} and \cite{HeplerMassey}, and families $z^k+g(x,y)^e$ with $g$ an irreducible plane curve. For the latter, $\beta=(k-1)\,e\,\mu(g)$, by \cite[Props.~3.1 and 5.1]{HeplerMassey}. Further cases: a critical locus with two branches at $0$, the three coordinate axes ($f=xyz$), a non-planar space curve supplied as an ideal, and three negative controls (an incomplete list of components, an isolated singularity, a non-reduced $f$) that must fail. Every positive case is also checked by \texttt{betaSure} and \texttt{betaLI}.
+\item \texttt{branch\_test.sing}. The example of the remark in Section~\ref{sec:direct}.
+\item \texttt{qh\_test.sing} (8 cases). \texttt{betaQH} against \texttt{betaDirect}: the family $f_k=z^3+xy^3-3x^{k+1}yz+x^{3k+2}$ of \cite{SarnelliQH}, which has $\beta=3k+5$, for $k=1,2,3$, and a degree-$16$ example for the weights $(2,3,7)$. Four further cases must be rejected as not applicable.
+\end{itemize}
+All three files pass with \textsc{Singular} 4.4.1.
+
+%=====================================================================
+\section{Timings}\label{sec:timings}
+We compared \texttt{betaQH} with \texttt{betaDirect} on random weighted homogeneous germs. For pairwise coprime weights $w$, let $I_w$ be the ideal of the monomial curve $(t^{w_1},t^{w_2},t^{w_3})$. For each $(w,k,d)$ in Table~\ref{tab:bench}, the script \texttt{bench/bench.sing} takes $f$ to be a random integer combination, with coefficients in $[-9,9]$, of the elements of degree $d$ of the $k$-th symbolic power $I_w^{(k)}$. Then $f$ is singular along the curve. The components of $\Sigma f$ were passed to \texttt{betaDirect}, so no primary decomposition of the Jacobian ideal was needed. The weight systems are taken from an earlier search, in which $\beta$ had been computed for another random member of the same system, with the Lê--Iomdin formula. In all $14$ cases the three values of $\beta$ agree.
+
+Times are wall-clock times in milliseconds, measured with \textsc{Singular}'s \texttt{rtimer}, on one core of an Intel Core i9-14900KF running \textsc{Singular} 4.4.1 under WSL2 (Ubuntu), with each process limited to $4$~GB of memory.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{rrrrrrrrr}
+\toprule
+$w$ & $k$ & $d$ & $\beta$ & \texttt{betaQH} (ms) & \texttt{betaDirect} (ms) & $\lambda^0$ & $\lambda^1$ & $\sigma_f$\\
+\midrule
+$(3,4,5)$ & 2 & 15 & 8 & 13 & 24 & 10 & 3 & 1\\
+$(3,7,8)$ & 2 & 24 & 11 & 8 & 33 & 13 & 3 & 1\\
+$(4,5,7)$ & 2 & 25 & 30 & 8 & 19 & 33 & 4 & 1\\
+$(3,4,5)$ & 3 & 23 & 26 & 8 & 32 & 34 & 12 & 4\\
+$(3,10,11)$ & 2 & 33 & 14 & 10 & 134 & 16 & 3 & 1\\
+$(4,5,7)$ & 3 & 35 & 50 & 10 & 63 & 62 & 16 & 4\\
+$(4,7,13)$ & 2 & 39 & 42 & 7 & 28 & 45 & 4 & 1\\
+$(5,7,11)$ & 2 & 40 & 48 & 8 & 24 & 52 & 5 & 1\\
+$(3,13,14)$ & 2 & 42 & 17 & 10 & 448\,684 & 19 & 3 & 1\\
+$(4,5,11)$ & 3 & 44 & 62 & 8 & 228 & 74 & 16 & 4\\
+$(4,5,7)$ & 4 & 47 & 102 & 24 & 637 & 129 & 36 & 9\\
+$(3,16,17)$ & 2 & 51 & 20 & 11 & 8\,896 & 22 & 3 & 1\\
+$(4,7,13)$ & 3 & 56 & 81 & 17 & 302 & 93 & 16 & 4\\
+$(4,5,11)$ & 4 & 59 & 126 & 26 & 1\,087 & 153 & 36 & 9\\
+\bottomrule
+\end{tabular}
+\caption{Timings of \texttt{betaQH} and \texttt{betaDirect}. The values of $\lambda^0,\lambda^1$ are those of the random linear form used by \texttt{betaDirect}.}\label{tab:bench}
+\end{table}
+
+\texttt{betaQH} took at most $26$~ms in every case. The time of \texttt{betaDirect} varies widely, and it is not monotone in the degree. For $(3,13,14)$, $d=42$, it took about $7.5$ minutes, against $10$~ms for \texttt{betaQH}.
+
+\emph{Failures.} For $w=(4,11,17)$, $k=2$, $d=55$, \texttt{betaDirect} exceeded the $4$~GB memory limit and the run was aborted. In a second run, with a limit of $10$ minutes per case, \texttt{betaDirect} did not finish for $w=(4,7,9)$, $k=4$, $d=63$. For that member \texttt{betaQH} returned $\beta=150$, the value recorded in the earlier search, in $23$~ms. The case $w=(3,19,20)$, $k=2$, $d=60$ also did not finish within $10$ minutes. These cases are not in Table~\ref{tab:bench}. The benchmark was stopped after them.
+
+%=====================================================================
+\section{Availability}
+\lib\ is released under the GNU General Public License, version~3 or later. The source, the test files and the benchmark script are available at \url{https://github.com/huntersarnelli/beta-lib}. It requires \textsc{Singular} 4.4 or later \cite{Singular} and the standard libraries \texttt{primdec.lib}, \texttt{elim.lib}, \texttt{hnoether.lib} and \texttt{sing.lib}. Every procedure has online help and an example (\texttt{help betaDirect;}, \texttt{example betaDirect;}).
+
+\emph{Limitations.} The cost is dominated by the Gröbner basis computations: the minimal associated primes of the Jacobian ideal, the saturation defining the polar curve, and the local standard bases. Supplying the components of $\Sigma f$ avoids the first. The time of \texttt{betaDirect} is hard to predict, and some weighted homogeneous examples of moderate degree exceed $4$~GB of memory or $10$ minutes (Section~\ref{sec:timings}); for these, \texttt{betaQH} applies when its hypotheses hold. Only coefficients in $\Q$ have been tested. The procedures report a failure when no acceptable random choice is found. In our tests this happened only when the hypotheses were violated, but it can also happen by chance, and then a rerun with another seed is needed.
+
+\begin{thebibliography}{99}
+\bibitem{Fulton} W. Fulton, \emph{Intersection theory}, 2nd ed., Springer, 1998.
+\bibitem{GTZ} P. Gianni, B. Trager, G. Zacharias, \emph{Gröbner bases and primary decomposition of polynomial ideals}, J. Symbolic Comput. 6 (1988) 149--167.
+\bibitem{GreuelPfister} G.-M. Greuel, G. Pfister, \emph{A Singular introduction to commutative algebra}, 2nd ed., Springer, 2008.
+\bibitem{helmer} \texttt{helmer-strat}, version 2.0.0, Python package, \url{https://pypi.org/project/helmer-strat/}; source at \url{https://github.com/viditnanda/Helmer}.
+\bibitem{HeplerMassey} B. Hepler, D. Massey, \emph{Some special cases of Bobadilla's conjecture}, arXiv:1510.03077.
+\bibitem{Massey} D. Massey, \emph{A new conjecture, a new invariant, and a new non-splitting result}, arXiv:1410.3316.
+\bibitem{MasseyLNM} D. Massey, \emph{Lê cycles and hypersurface singularities}, Lecture Notes in Math. 1615, Springer, 1995.
+\bibitem{Milnor} J. Milnor, \emph{Singular points of complex hypersurfaces}, Ann. of Math. Stud. 61, Princeton Univ. Press, 1968.
+\bibitem{SarnelliQH} H. Sarnelli, \emph{Massey's $\beta$-invariant of weighted homogeneous functions on $\C^3$}, in preparation.
+\bibitem{Singular} W. Decker, G.-M. Greuel, G. Pfister, H. Schönemann, \textsc{Singular} --- A computer algebra system for polynomial computations, \url{https://www.singular.uni-kl.de}.
+\end{thebibliography}
+\end{document}

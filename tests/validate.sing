@@ -1,0 +1,70 @@
+// validate.sing -- gate for beta.lib 0.2.0
+// run (from this directory):  Singular -q validate.sing
+// Every line must end in PASS.  Expected values:
+//   [M14]  Massey arXiv 1410.3316;  [HM] Hepler-Massey arXiv 1510.03077
+//   z^k + g^d (g a plane curve): Sebastiani-Thom [HM Prop 3.1] with
+//   [HM Prop 5.1] gives beta = (k-1)*d*mu(g)  (g analytically irreducible).
+//   node: z^2+G, G=g^2, g a node: beta = b1(F_G)-b0(F_G)+sigma = 2-1+2 = 3.
+//   xyz: Milnor fibre (C*)^2, beta = 1-2+3 = 2.
+//   LI column: 1 = Le-Iomdin agrees, 2 = skipped (N > 60).
+
+LIB "../beta.lib";
+system("--random",20261205);
+int NPASS = 0;
+int NFAIL = 0;
+
+proc chk(string tag, poly f, int eb, int el0, int el1, int esig, int esm, list KK)
+// eb..esm < 0 means "no expectation"; always cross-checks with Le-Iomdin.
+// KK: list of the components of Sigma f (skips global primdec), or list()
+{
+  list D;
+  if (size(KK)>=1) { D = betaSure(f, 5, KK); } else { D = betaSure(f); }
+  int li = betaLI(f, D);
+  int ok = (D[6]=="ok") && (li>=1);
+  if (eb>=0)   { ok = ok && (D[1]==eb); }
+  if (el0>=0)  { ok = ok && (D[2]==el0); }
+  if (el1>=0)  { ok = ok && (D[3]==el1); }
+  if (esig>=0) { ok = ok && (D[4]==esig); }
+  if (esm>=0)  { ok = ok && (D[5]==esm); }
+  string s = tag+" | beta="+string(D[1])+" lam0="+string(D[2])+" lam1="+string(D[3])
+           +" sig="+string(D[4])+" smooth="+string(D[5])+" LI="+string(li)+" | "+D[6];
+  if (ok) { s = s+"  PASS"; NPASS++; } else { s = s+"  FAIL"; NFAIL++; }
+  s;
+}
+proc chkFail(string tag, poly f, list KK)
+{
+  list D;
+  if (size(KK)>=1) { D = betaDirect(f, 5, 0, KK); } else { D = betaDirect(f); }
+  if (D[6]!="ok") { tag+" | expected FAIL: "+D[6]+"  PASS"; NPASS++; }
+  else            { tag+" | should have failed, got beta="+string(D[1])+"  FAIL"; NFAIL++; }
+}
+
+ring R3 = 0,(x,y,z),ds;
+poly g = y^2-x^3;
+chk("t1  y2-x3-zx2  [M14 1.9]   ", y^2-x^3-z*x^2,      2, 2, 1, 1, 1, list());
+chk("t3a z2+g^2     [M14 3.4]   ", z^2+g^2,            4, 5, 2, 1, 0, list());
+chk("t3b z2+g^3     [M14 3.4]   ", z^2+g^3,            6, 8, 4, 2, 0, list());
+chk("t3c z2+g^4     [M14 3.4]   ", z^2+g^4,            8,-1,-1, 3, 0, list());
+chk("t3d z3+g^2     [ST]        ", z^3+g^2,            8,-1,-1, 2, 0, list());
+chk("t3e z3+g^3     [ST]        ", z^3+g^3,           12,-1,-1, 4, 0, list());
+chk("t4  z5+(y4-x5)^5 [ST]      ", z^5+(y^4-x^5)^5,  240,288,64,16, 0, list());
+chk("hm3 z(x3+y2+z5) [HM 4.3]   ", z*(x^3+y^2+z^5),   12,13, 2, 1, 0, list());
+chk("hm4 (z2-x2-y2)(z-x) [HM4.4]", (z^2-x^2-y^2)*(z-x), 2,-1,-1, 3, 1, list());
+chk("nod z2+(y2-x2-x3)^2 2 brnch", z^2+(y^2-x^2-x^3)^2, 3, 3, 2, 2, 0, list());  // v0.1.0 gives 2
+chk("xyz three axes             ", x*y*z,              2,-1,-1, 3, 0, list());
+chk("u   x2-y2z umbrella (smooth)", x^2-y^2*z,         -1,-1,-1, 1, 1, list());
+ideal I345 = y^2-x*z, x^3-y*z, z^2-x^2*y;
+chk("sp  (t3,t4,t5) in I^2, K given", I345[1]^2+2*I345[1]*I345[2]+3*I345[2]^2
+                                   -I345[3]^2+5*I345[1]*I345[3], -1,-1,-1,-1, 0, list(I345));
+chk("t3a with K given           ", z^2+g^2,            4, 5, 2, 1, 0, list(ideal(z,g)));
+chk("xyz with K given           ", x*y*z,              2,-1,-1, 3, 0, list(ideal(y,z),ideal(x,z),ideal(x,y)));
+chkFail("neg K incomplete (xyz)    ", x*y*z, list(ideal(y,z),ideal(x,z)));
+chkFail("neg isolated  y2-x3+z2    ", y^2-x^3+z^2, list());
+chkFail("neg dim 2     x2          ", x^2, list());
+
+ring R4 = 0,(a,b,c,d),ds;
+chk("t2  d2+da2+ab2+ac3 [M14 2.3]", d^2+d*a^2+a*b^2+a*c^3, 8, 9, 2, 1, 0, list());
+
+"";
+"PASS "+string(NPASS)+"   FAIL "+string(NFAIL);
+exit;

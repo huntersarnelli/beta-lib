@@ -1,0 +1,878 @@
+///////////////////////////////////////////////////////////////////////////////
+version="beta.lib 0.3.0";
+category="Singularities";
+info="
+LIBRARY: beta.lib   Massey's beta invariant for a 1-dimensional critical locus
+AUTHOR:  Hunter Sarnelli
+LICENSE: GPL-3.0-or-later (see the file LICENSE)
+SOURCE:  https://github.com/huntersarnelli/beta-lib
+
+OVERVIEW:
+ f : (C^{n+1},0) -> (C,0), n >= 2, dim_0 Sigma f = 1.  In generic linear
+ coordinates (z_0,...,z_n):
+     V(df/dz_1,...,df/dz_n) = Gamma^1 + Lambda^1,   Lambda^1 = sum_C mu^o_C [C]
+     lambda^0 = (Gamma^1 . V(df/dz_0))_0
+     lambda^1 = (Lambda^1 . V(z_0))_0 = sum_C mu^o_C (C.V(z_0))_0
+     sigma_f  = sum_C mu^o_C          (C runs over ANALYTIC branches at 0)
+     beta_f   = lambda^0 - lambda^1 + sigma_f        [Massey, arXiv 1410.3316]
+ Beta Conjecture: beta_f = 0  ==>  Sigma f is irreducible and smooth at 0.
+ (beta_f = 0 ==> irreducible is a theorem; smoothness is open.)
+
+ METHOD D (betaDirect, new in 0.2.0) -- no Le-Iomdin window, all local at 0
+   except the branch count; see the betaDirect help.  Pass the components of
+   Sigma f (argument K) whenever they are known: global primary decomposition
+   of jacob(f) can take forever.  Galois-conjugate C-components of one
+   Q-component share mu^o, so working over Q is exact.
+ METHOD M2 (betaM2, kept from 0.1.0): Le-Iomdin window.  Assumes ONE analytic
+   branch at 0; for multi-branch Sigma f it UNDERESTIMATES beta.  Use only as a
+   cross-check (betaLI).
+
+REQUIREMENT:
+ basering with a LOCAL ordering, e.g.  ring R = 0,(x,y,z),ds;  char 0.
+
+PROCEDURES:
+ randLin([B]);            random linear form, coefficients in [-B,B]\\{0}
+ muIso(f);                dim_C O/jacob(f) at 0; -1 if not isolated
+ leIomdin(f[,N0,W,L]);    list(lambda0,lambda1,mu-window,L,N0,status)
+ multSigma(f,L);          (Sigma f . V(L))_0, Sigma f taken reduced
+ betaM2(f[,N0,W,L]);      Le-Iomdin beta; single-branch assumption
+ printBeta(B);            print a betaM2 result
+ betaCheck(f[,N0,W]);     betaM2 twice with independent L
+ betaDirect(f[,B,P,K]);   METHOD D; K = known components of Sigma f (fast path)
+ printBetaD(D);           print a betaDirect result
+ betaLI(f,D[,N,cap]);     Le-Iomdin cross-check of a betaDirect result
+ betaSure(f[,B,K]);       betaDirect in two independent coordinate systems
+ betaQH(f,w);             closed formula, weighted homogeneous f on C^3
+                          with pairwise coprime weights (METHOD Q)
+
+EXACTNESS:
+ The only random choice in betaDirect is the linear form z_0 (and the plane
+ projections used to count branches).  Massey's definition requires only
+ that f|V(z_0) has an isolated critical point at 0 [Massey, Remark 3.2];
+ betaDirect checks this exactly (mu(f|V(z_0)) finite).  All intersection
+ numbers are lengths of saturated ideals, computed exactly over Q.  A
+ plane projection is accepted only if its fibre over 0 is {0}, its kernel
+ is not a tangent line of the curve, and the image has the same
+ multiplicity as the curve; together these force it to be injective on
+ branches.  Components passed in K are checked to be prime.  So a result with status ok is exact; a bad
+ random choice produces a FAIL status, never a wrong value.
+ METHOD Q (betaQH) uses no random choices.
+
+CHANGES 0.2.0 -> 0.3.0:
+ - new METHOD Q (betaQH): beta = prod(d/w_i - 1) - (d-1) mu^o for weighted
+   homogeneous f on C^3, pairwise coprime weights, Sigma f one orbit
+   closure off the coordinate axes; all hypotheses are checked exactly
+ - EXACTNESS section in this header
+ - branch count: the projection kernel must avoid the tangent cone (without
+   this check two branches could be merged by the projection)
+ - components passed in K are checked to be prime ideals
+
+CHANGES 0.1.0 -> 0.2.0:
+ - multSigma: ring construction fixed for Singular 4.4 (execute)
+ - betaM2: int division via div; documented single-branch assumption
+ - new METHOD D: no Le-Iomdin window, counts analytic branches, sparse
+   generic coordinates (only z_0 needs to be generic), global saturation
+ - validate.sing: 19 cases incl. node (2 branches), xyz (3 components),
+   a non-planar space curve, and negative controls
+";
+///////////////////////////////////////////////////////////////////////////////
+
+LIB "primdec.lib";      // minAssGTZ, primdecGTZ, radical
+LIB "elim.lib";         // sat
+LIB "hnoether.lib";     // delta
+LIB "sing.lib";         // tangentcone
+
+///////////////////////////////////////////////////////////////////////////////
+
+static proc isLocalOrd()
+{
+  string o = ordstr(basering);
+  if (find(o,"ds")>0) { return(1); }
+  if (find(o,"ls")>0) { return(1); }
+  if (find(o,"Ds")>0) { return(1); }
+  if (find(o,"ws")>0) { return(1); }
+  if (find(o,"Ws")>0) { return(1); }
+  return(0);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc randLin(list #)
+"USAGE:   randLin([B]);   B int, default 10
+RETURN:  poly, a linear form c_1*var(1)+...+c_n*var(n) with every c_i nonzero
+NOTE:    reproducibility: system(\"--random\",seed); before calling.
+EXAMPLE: example randLin; shows an example
+"
+{
+  int B = 10;
+  if (size(#)>=1) { B = #[1]; }
+  int i,c;
+  poly L;
+  for (i=1; i<=nvars(basering); i++)
+  {
+    c = 0;
+    while (c==0) { c = random(-B,B); }
+    L = L + c*var(i);
+  }
+  return(L);
+}
+example
+{ "EXAMPLE:"; echo=2;
+  ring R = 0,(x,y,z),ds;
+  system("--random",1);
+  randLin(5);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc muIso(poly f)
+"USAGE:   muIso(f);   f poly
+RETURN:  int, dim_C O/jacob(f) localized at 0; -1 if 0 is not an isolated
+         critical point of f
+EXAMPLE: example muIso; shows an example
+"
+{
+  if (!isLocalOrd()) { ERROR("beta.lib: basering must have a local ordering"); }
+  return(vdim(std(jacob(f))));
+}
+example
+{ "EXAMPLE:"; echo=2;
+  ring R = 0,(x,y),ds;
+  muIso(y^2-x^3);          // 2
+  muIso(y^2-x^3*y);        // -1
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc leIomdin(poly f, list #)
+"USAGE:   leIomdin(f[,N0,W,L]);  defaults N0=4, W=4, L=randLin()
+RETURN:  list(lambda0, lambda1, mu-window, L, N0, status)
+NOTE:    a linear window is NECESSARY, not sufficient: pre-asymptotic windows
+         can be accidentally linear (z^2+(y^2-x^3)^3 at N0=4 gives lambda^1=5,
+         true value 4).  Prefer betaDirect; use this as a cross-check.
+"
+{
+  if (!isLocalOrd()) { ERROR("beta.lib: basering must have a local ordering"); }
+  int N0 = 4;
+  int W  = 4;
+  poly L = 0;
+  if (size(#)>=1) { N0 = #[1]; }
+  if (size(#)>=2) { W  = #[2]; }
+  if (size(#)>=3) { L  = #[3]; }
+  if (W<3)  { ERROR("beta.lib: window W must be at least 3"); }
+  if (N0<2) { ERROR("beta.lib: N0 must be at least 2"); }
+  if (L==0) { L = randLin(); }
+
+  int i,v,lam0,lam1;
+  list mus;
+  for (i=1; i<=W; i++)
+  {
+    v = vdim(std(jacob(f + L^(N0+i-1))));
+    if (v<0)
+    {
+      return(list(-1,-1,mus,L,N0,
+        "FAIL: f+L^"+string(N0+i-1)+" has non-isolated critical point at 0"));
+    }
+    mus[i] = v;
+  }
+  lam1 = mus[2]-mus[1];
+  for (i=2; i<=W-1; i++)
+  {
+    if (mus[i+1]-mus[i] != lam1)
+    {
+      return(list(-1,-1,mus,L,N0,
+        "FAIL: mu-differences not constant; increase N0 or resample L"));
+    }
+  }
+  if (lam1<=0)
+  {
+    return(list(-1,-1,mus,L,N0,
+      "FAIL: lambda^1 = "+string(lam1)+" <= 0; dim Sigma f is probably 0"));
+  }
+  lam0 = mus[1]-(N0-1)*lam1;
+  if (lam0<0)
+  {
+    return(list(-1,-1,mus,L,N0,
+      "FAIL: lambda^0 = "+string(lam0)+" < 0; N0 too small"));
+  }
+  return(list(lam0,lam1,mus,L,N0,"ok"));
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc multSigma(poly f, poly L)
+"USAGE:   multSigma(f,L);   f poly, L a linear form
+RETURN:  int, dim_C O/(radical(jacob(f)) + (L)) localized at 0
+NOTE:    0.1.0 used `ring Rg = char(R),(varstr(R)),dp;`, which Singular 4.4
+         rejects; fixed with execute().
+"
+{
+  if (!isLocalOrd()) { ERROR("beta.lib: basering must have a local ordering"); }
+  def R = basering;
+  ideal J = jacob(f);
+  execute("ring Rg = "+string(char(R))+",("+varstr(R)+"),dp;");
+  ideal Jg  = imap(R,J);
+  ideal Cg  = radical(Jg);
+  setring R;
+  ideal C  = imap(Rg,Cg);
+  ideal HL = L;
+  return(vdim(std(C+HL)));
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc betaM2(poly f, list #)
+"USAGE:   betaM2(f[,N0,W,L]);   defaults N0=4, W=4, L=randLin()
+RETURN:  list(beta, lambda0, lambda1, m, sigma, status, mu-window, L)
+WARNING: assumes Sigma f has ONE analytic branch at 0 (sigma = lambda^1/m).
+         A globally irreducible Sigma f with several branches at 0 (e.g. a
+         node) makes this UNDERESTIMATE beta.  Use betaDirect.
+"
+{
+  int N0 = 4;
+  int W  = 4;
+  poly L = 0;
+  if (size(#)>=1) { N0 = #[1]; }
+  if (size(#)>=2) { W  = #[2]; }
+  if (size(#)>=3) { L  = #[3]; }
+  if (L==0) { L = randLin(); }
+
+  list LI = leIomdin(f,N0,W,L);
+  if (LI[6]!="ok") { return(list(-1,-1,-1,-1,-1,LI[6],LI[3],L)); }
+  int lam0 = LI[1];
+  int lam1 = LI[2];
+  int m = multSigma(f,L);
+  if (m<=0)
+  {
+    return(list(-1,lam0,lam1,m,-1,
+      "FAIL: m = "+string(m)+"; Sigma f not 1-dimensional at 0, or L not transverse",
+      LI[3],L));
+  }
+  if (lam1 % m != 0)
+  {
+    return(list(-1,lam0,lam1,m,-1,
+      "FAIL: m does not divide lambda^1; Sigma f reducible, or L not generic",
+      LI[3],L));
+  }
+  int sig = lam1 div m;
+  int bet = lam0-lam1+sig;
+  if (bet<0)
+  {
+    return(list(bet,lam0,lam1,m,sig,"FAIL: beta < 0",LI[3],L));
+  }
+  return(list(bet,lam0,lam1,m,sig,"ok",LI[3],L));
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc printBeta(list B)
+"USAGE:   printBeta(B);   B a return value of betaM2"
+{
+  "  L        = "+string(B[8]);
+  "  mu-window= "+string(B[7]);
+  "  lambda^0 = "+string(B[2]);
+  "  lambda^1 = "+string(B[3]);
+  "  m        = "+string(B[4]);
+  "  sigma_f  = "+string(B[5]);
+  "  beta_f   = "+string(B[1]);
+  "  status   : "+B[6];
+  return();
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc betaCheck(poly f, list #)
+"USAGE:   betaCheck(f[,N0,W]);   betaM2 twice with independent L"
+{
+  int N0 = 4;
+  int W  = 4;
+  if (size(#)>=1) { N0 = #[1]; }
+  if (size(#)>=2) { W  = #[2]; }
+  list B1 = betaM2(f,N0,W);
+  "run 1:"; printBeta(B1);
+  list B2 = betaM2(f,N0,W);
+  "run 2:"; printBeta(B2);
+  if (B1[6]!="ok" || B2[6]!="ok") { "  => FAILED"; return(-1); }
+  if (B1[1]!=B2[1] || B1[5]!=B2[5] || B1[4]!=B2[4])
+  {
+    "  => DISAGREEMENT between the two choices of L";
+    return(-1);
+  }
+  "  => beta_f = "+string(B1[1])+" (both runs agree on beta, sigma, m)";
+  return(B1[1]);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+//  METHOD D
+///////////////////////////////////////////////////////////////////////////////
+
+static proc randCoordIdeal(int B)
+// SPARSE change of coordinates: x_1 = z_0 - sum(i>=2) c_i z_i, x_i = z_i,
+// i.e. z_0 = x_1 + sum c_i x_i is a random linear form and the other
+// coordinates are unchanged.  Lambda^1, Gamma^1 = closure(Sigma(f,z_0) - Sigma f)
+// and (Gamma^1 . V(df/dz_0)) depend only on (f, z_0) -- on Gamma^1,
+// df = (df/dz_0) dz_0 -- so only z_0 has to be generic.  Keeping the rest
+// fixed keeps F sparse, which is what makes the Groebner computations finish.
+{
+  int n = nvars(basering);
+  int i, c;
+  ideal P = maxideal(1);
+  poly x1 = var(1);
+  for (i=2; i<=n; i++)
+  {
+    c = 0;
+    while (c==0) { c = random(-B,B); }
+    x1 = x1 - c*var(i);
+  }
+  P[1] = x1;
+  return(P);
+}
+
+static proc randDenseIdeal(int B)
+// images of the variables under a random invertible DENSE linear substitution
+{
+  int n = nvars(basering);
+  matrix A[n][n];
+  int i,j;
+  int ok = 0;
+  while (!ok)
+  {
+    for (i=1; i<=n; i++) { for (j=1; j<=n; j++) { A[i,j] = random(-B,B); } }
+    if (det(A)!=0) { ok = 1; }
+  }
+  ideal P;
+  for (i=1; i<=n; i++)
+  {
+    P[i] = 0;
+    for (j=1; j<=n; j++) { P[i] = P[i] + A[i,j]*var(j); }
+  }
+  return(P);
+}
+
+static proc sameIdeal(ideal A, ideal B)
+{
+  ideal sA = std(A);
+  ideal sB = std(B);
+  return( size(reduce(A,sB))==0 && size(reduce(B,sA))==0 );
+}
+
+static proc dfail(string why, ideal P)
+{
+  return(list(-1,-1,-1,-1,-1,"FAIL: "+why,list(),-1,-1,P));
+}
+
+static proc branchCount1(ideal K, int multK)
+// basering global (dp), K prime, 1-dim, through 0, coordinates generic for
+// the projection to (var(1),var(2)).  Returns r or -1 (projection bad).
+{
+  def Rg = basering;
+  int n1 = nvars(Rg);
+  int i;
+  poly pr = 1;
+  for (i=3; i<=n1; i++) { pr = pr*var(i); }
+  ideal E = eliminate(K, pr);
+  E = simplify(E,2);
+  if (size(E)!=1) { return(-1); }
+  poly h = E[1];
+  // the fibre of the projection over (0,0) must be the origin only
+  ideal fib = K, var(1), var(2);
+  int vg = vdim(std(fib));
+  execute("ring Rl_ = "+string(char(Rg))+",("+varstr(Rg)+"),ds;");
+  ideal fibl = imap(Rg,fib);
+  int vl = vdim(std(fibl));
+  if (vg!=vl || vl<0) { return(-1); }
+  // the kernel of the projection, V(var(1),var(2)), must not be a tangent
+  // line of the curve: otherwise two branches can map onto one image branch
+  // while ord(h) = mult still holds
+  ideal Kl_ = imap(Rg,K);
+  ideal tcx = tangentcone(Kl_), var(1), var(2);
+  if (dim(std(tcx))!=0) { return(-1); }
+  execute("ring Rp_ = "+string(char(Rg))+",("+string(var(1))+","+string(var(2))+"),ds;");
+  poly hp = imap(Rg,h);
+  if (ord(hp)!=multK) { return(-1); }   // projection merged tangent directions
+  int mup = vdim(std(jacob(hp)));
+  if (mup<0) { return(-1); }            // image not reduced
+  if (mup==0) { return(1); }            // smooth image
+  int dl = delta(hp);
+  int r = 2*dl - mup + 1;
+  if (r<1) { return(-1); }
+  return(r);
+}
+
+static proc branchCount(ideal K, int B, int multK)
+// basering global (dp), K a prime 1-dim ideal through 0.  Number of analytic
+// branches of V(K) at 0, via a generic plane projection D of V(K) and
+// r = 2 delta(D) - mu(D) + 1.  Projection is good when the fibre over (0,0)
+// is the origin only and mult_0 D = multK (a direction inside a tangent plane
+// can merge branches: a planar node projected inside its own plane becomes a
+// line).  Up to 6 random dense projections; -1 if none is good.
+{
+  if (multK==1) { return(1); }
+  def Rg = basering;
+  int t, r;
+  ideal Q;
+  for (t=1; t<=6; t++)
+  {
+    Q = randDenseIdeal(B);
+    map psi = Rg, Q;
+    ideal Kq = psi(K);
+    r = branchCount1(Kq, multK);
+    kill psi, Kq;
+    if (r>0) { return(r); }
+  }
+  return(-1);
+}
+
+static proc gsat(ideal I, ideal J)
+// sat(I,J) computed in the global (dp) ring and mapped back.  For germs at 0
+// this equals the local saturation, and Buchberger is far more robust here
+// than Mora's tangent-cone algorithm in random coordinates.
+{
+  def R = basering;
+  execute("ring Rs = "+string(char(R))+",("+varstr(R)+"),dp;");
+  ideal Ig = imap(R,I);
+  ideal Jg = imap(R,J);
+  ideal Sg = sat(Ig, Jg);
+  setring R;
+  ideal S = imap(Rs, Sg);
+  return(S);
+}
+
+static proc isPrimeGlobal(ideal K)
+// 1 if K is a prime ideal of Q[vars] (checked by minAssGTZ in a global ring)
+{
+  def R = basering;
+  execute("ring Rpg_ = "+string(char(R))+",("+varstr(R)+"),dp;");
+  ideal Kg = imap(R,K);
+  list mp = minAssGTZ(Kg);
+  int ok = 0;
+  if (size(mp)==1) { ok = sameIdeal(mp[1], Kg); }
+  setring R;
+  return(ok);
+}
+
+static proc findComps(poly F)
+// basering local.  Global minAssGTZ of jacob(F); returns list(ok, comps)
+// with comps the 1-dim primes through 0 (as ideals of the basering);
+// ok = 0 if a component of dim >= 2 passes through 0.
+{
+  def R = basering;
+  execute("ring Rg = "+string(char(R))+",("+varstr(R)+"),dp;");
+  poly Fg = imap(R,F);
+  ideal Jg = jacob(Fg);
+  list mp = minAssGTZ(Jg);
+  list Kg;
+  int k, d;
+  int ok = 1;
+  for (k=1; k<=size(mp); k++)
+  {
+    if (size(jet(mp[k],0))==0)
+    {
+      d = dim(std(mp[k]));
+      if (d>=2) { ok = 0; }
+      if (d==1) { Kg[size(Kg)+1] = mp[k]; }
+    }
+  }
+  int nk = size(Kg);
+  setring R;
+  if (nk==0) { return(list(ok, list())); }
+  list Kl = imap(Rg, Kg);
+  return(list(ok, Kl));
+}
+
+proc betaDirect(poly f, list #)
+"USAGE:   betaDirect(f[,B,P,K]);   B int coefficient bound (default 5: small
+         coefficients keep the rational arithmetic cheap; genericity is
+         enforced by the internal checks and by betaSure);
+         P ideal: images of the variables under a linear coordinate change
+           (random if omitted or 0);
+         K list of prime ideals: the components of Sigma f through 0, in the
+           ORIGINAL coordinates (if omitted, found by global minAssGTZ, which
+           can be very slow when Sigma f has messy components away from 0)
+RETURN:  list D with
+           D[1]  int     beta_f            (-1 on failure)
+           D[2]  int     lambda^0
+           D[3]  int     lambda^1
+           D[4]  int     sigma_f
+           D[5]  int     1 if Sigma f is smooth at 0 (one component, m=1)
+           D[6]  string  status: \"ok\" or \"FAIL: ...\"
+           D[7]  list    one intvec(m_K, r_K, mu^o_K, mult_0 K) per component
+           D[8]  int     mu_0(f|V(z_0))
+           D[9]  int     (Gamma^1.V(z_0))_0
+           D[10] ideal   the coordinate change used
+NOTE:    after a random linear change of coordinates (z_0 = var(1)), all of
+         this is local at 0:
+           Jp = (dF/dz_1..dF/dz_n), a complete intersection curve
+           Gamma = sat(Jp, intersect(K))           (polar curve)
+           lambda^0 = dim O/(Gamma + dF/dz_0)
+           lambda^1 = dim O/(Jp + z_0) - dim O/(Gamma + z_0)
+                    = mu(F|V(z_0)) - (Gamma.V(z_0))
+           mu^o_K   = lambda^1/m_K for one component; otherwise
+                      dim O/(sat(Jp, Gamma*prod_{K'!=K} K') + z_0) / m_K
+           r_K      = branches of K at 0 (generic plane projection, delta)
+           sigma    = sum r_K mu^o_K
+         When K is supplied, Sigma f = union K at 0 is verified implicitly:
+         any further component makes lambda^0 infinite and the call FAILs.
+         A counterexample to the Beta Conjecture is D[1]==0 && D[5]==0;
+         confirm with betaSure and betaLI before believing one.
+EXAMPLE: example betaDirect; shows an example
+"
+{
+  if (!isLocalOrd()) { ERROR("beta.lib: basering must have a local ordering"); }
+  if (nvars(basering)<3) { ERROR("beta.lib: need n+1 >= 3 variables"); }
+  if (char(basering)!=0) { ERROR("beta.lib: characteristic 0 only"); }
+  int B = 5;
+  if (size(#)>=1) { B = #[1]; }
+  def R = basering;
+  int n1 = nvars(R);
+  int i,k;
+  ideal P;
+  int haveP = 0;
+  if (size(#)>=2) { if (typeof(#[2])=="ideal") { P = #[2]; haveP = (size(P)==n1); } }
+  if (!haveP) { P = randCoordIdeal(B); }
+  map phi = R,P;
+  poly F = phi(f);
+  ideal Jp;
+  for (i=2; i<=n1; i++) { Jp[i-1] = diff(F,var(i)); }
+  poly F0 = diff(F,var(1));
+  ideal Jz = Jp, var(1);
+  int muS = vdim(std(Jz));
+  if (muS<0) { return(dfail("f|V(z_0) not isolated: z_0 not generic, or dim Sigma f > 1",P)); }
+
+  // ---------- the components of Sigma F through 0 ----------
+  list Ks;
+  if (size(#)>=3)
+  {
+    ideal Ktmp;
+    for (k=1; k<=size(#[3]); k++)
+    {
+      Ktmp = #[3][k];
+      if (!isPrimeGlobal(Ktmp)) { return(dfail("a given component is not a prime ideal",P)); }
+      Ks[k] = phi(Ktmp);
+    }
+  }
+  else
+  {
+    // decompose in the ORIGINAL (usually sparse) coordinates, then move the
+    // components: global primdec in dense random coordinates can blow up
+    list fc = findComps(f);
+    if (fc[1]==0) { return(dfail("Sigma f has a component of dim >= 2 through 0",P)); }
+    ideal Ktmp2;
+    for (k=1; k<=size(fc[2]); k++) { Ktmp2 = fc[2][k]; Ks[k] = phi(Ktmp2); }
+  }
+  if (size(Ks)==0) { return(dfail("Sigma f is 0-dimensional at 0",P)); }
+  ideal rJ = 1;
+  for (k=1; k<=size(Ks); k++) { rJ = intersect(rJ, Ks[k]); }
+  // Sigma F = V(rJ) near 0 is NOT tested separately (that saturation can take
+  // minutes): an extra component C' of Sigma F through 0 lies in V(Jp) and in
+  // V(dF/dz_0), survives sat(Jp, rJ), and makes Gamma + dF/dz_0 1-dimensional,
+  // so lambda^0 below comes out -1 and we FAIL.
+  for (k=1; k<=size(Ks); k++)
+  {
+    if (size(reduce(jacob(F), std(Ks[k])))!=0)
+    {
+      return(dfail("a given component is not contained in Sigma f",P));
+    }
+    if (dim(std(Ks[k]))!=1) { return(dfail("a given component is not a curve at 0",P)); }
+  }
+
+  // ---------- polar curve and Le numbers (local) ----------
+  ideal Gam = gsat(Jp, rJ);
+  // no std(Gam) here: a local standard basis of the (global) polar ideal can
+  // stall; if Gamma is not a curve at 0 the vdim below is -1 and we FAIL.
+  ideal G0 = Gam, F0;
+  int lam0 = vdim(std(G0));
+  ideal Gz = Gam, var(1);
+  int gz = vdim(std(Gz));
+  if (lam0<0 || gz<0)
+  {
+    return(dfail("polar curve not properly cut: coordinates not generic, or Sigma f has components through 0 other than the given ones",P));
+  }
+  int lam1 = muS - gz;
+  if (lam1<=0) { return(dfail("lambda^1 <= 0",P)); }
+
+  // ---------- per-component data ----------
+  list comps;
+  int mK, rK, muK, multK, tK;
+  int sig = 0;
+  int lchk = 0;
+  ideal other, Lk;
+  for (k=1; k<=size(Ks); k++)
+  {
+    ideal Kz = Ks[k], var(1);
+    mK = vdim(std(Kz));
+    multK = mult(std(Ks[k]));
+    kill Kz;
+    if (mK!=multK) { return(dfail("z_0 not transverse to a component (m != mult)",P)); }
+    if (size(Ks)==1)
+    {
+      if (lam1 % mK != 0) { return(dfail("m does not divide lambda^1; resample",P)); }
+      muK = lam1 div mK;
+    }
+    else
+    {
+      other = Gam;
+      for (i=1; i<=size(Ks); i++) { if (i!=k) { other = intersect(other, Ks[i]); } }
+      Lk = gsat(Jp, other), var(1);
+      tK = vdim(std(Lk));
+      if (tK<0 || tK % mK != 0) { return(dfail("mu^o of a component not integral; resample",P)); }
+      muK = tK div mK;
+    }
+    if (muK<=0) { return(dfail("mu^o <= 0 on a component",P)); }
+    // branch count needs a global ring
+    ideal Kk = Ks[k];
+    execute("ring Rb = "+string(char(R))+",("+varstr(R)+"),dp;");
+    ideal Kb = imap(R,Kk);
+    rK = branchCount(Kb, B, multK);
+    setring R;
+    kill Rb, Kk;
+    if (rK<0) { return(dfail("plane projection not generic; resample",P)); }
+    if (rK>mK) { return(dfail("more branches than multiplicity; resample",P)); }
+    comps[k] = intvec(mK, rK, muK, multK);
+    lchk = lchk + mK*muK;
+    sig  = sig  + rK*muK;
+  }
+  if (lchk != lam1)
+  {
+    return(dfail("sum m_K mu^o_K = "+string(lchk)+" != lambda^1 = "+string(lam1),P));
+  }
+
+  int smooth = 0;
+  if (size(comps)==1) { if (comps[1][1]==1) { smooth = 1; } }
+  int bet = lam0 - lam1 + sig;
+  string st = "ok";
+  if (bet<0) { st = "FAIL: beta < 0 (impossible; coordinates not generic)"; }
+  return(list(bet, lam0, lam1, sig, smooth, st, comps, muS, gz, P));
+}
+example
+{ "EXAMPLE:"; echo=2;
+  ring R = 0,(x,y,z),ds;
+  system("--random",1);
+  printBetaD(betaDirect(z^2+(y^2-x^3)^2));                   // beta = 4
+  printBetaD(betaDirect(z^2+(y^2-x^3)^2, 30, 0, list(ideal(z,y^2-x^3))));
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc printBetaD(list D)
+"USAGE:   printBetaD(D);   D a return value of betaDirect"
+{
+  int k;
+  "  beta_f   = "+string(D[1])+"    status: "+D[6];
+  "  lambda^0 = "+string(D[2])+"   lambda^1 = "+string(D[3])+"   sigma_f = "+string(D[4]);
+  "  mu(f|V(z0)) = "+string(D[8])+"   Gamma.V(z0) = "+string(D[9]);
+  for (k=1; k<=size(D[7]); k++)
+  {
+    "  component "+string(k)+":  m="+string(D[7][k][1])+"  branches="+string(D[7][k][2])
+      +"  mu^o="+string(D[7][k][3]);
+  }
+  if (D[5]==1) { "  Sigma f is SMOOTH at 0"; }
+  else         { if (size(D[7])>0) { "  Sigma f is SINGULAR or reducible at 0"; } }
+  return();
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc betaLI(poly f, list D, list #)
+"USAGE:   betaLI(f,D[,N,cap]);  D a betaDirect result; N int, default
+         lambda^0 + (Gamma.V(z_0)) + 2, which exceeds every polar ratio
+         (Gamma_j.V(f))/(Gamma_j.V(z_0)) since (Gamma.V(f)) = (Gamma.V(z_0))
+         + lambda^0; cap int (default 60)
+RETURN:  1 if mu(F + z_0^N) and mu(F + z_0^(N+1)) both equal
+         lambda^0 + (k-1)*lambda^1 (Le-Iomdin), 0 if not, -1 if mu is not
+         finite, 2 if skipped because N > cap.  F = f in coordinates D[10].
+"
+{
+  if (D[6]!="ok") { return(-1); }
+  int lam0 = D[2];
+  int lam1 = D[3];
+  int N = lam0 + D[9] + 2;
+  int cap = 60;
+  if (size(#)>=1) { if (#[1]>0) { N = #[1]; } }
+  if (size(#)>=2) { cap = #[2]; }
+  if (N>cap) { return(2); }
+  map phi = basering, D[10];
+  poly F = phi(f);
+  int a = vdim(std(jacob(F + var(1)^N)));
+  int b = vdim(std(jacob(F + var(1)^(N+1))));
+  if (a<0 || b<0) { return(-1); }
+  if (a == lam0 + (N-1)*lam1 && b == lam0 + N*lam1) { return(1); }
+  return(0);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+proc betaSure(poly f, list #)
+"USAGE:   betaSure(f[,B,K]);   betaDirect in two independent random coordinate
+         systems (each retried up to 4 times on a genericity FAIL); K as in
+         betaDirect
+RETURN:  the first betaDirect result, with D[6] replaced by
+         \"FAIL: disagreement ...\" if the two runs differ in beta, lambda^0,
+         lambda^1, sigma or smoothness.
+"
+{
+  int B = 5;
+  if (size(#)>=1) { B = #[1]; }
+  int haveK = (size(#)>=2);
+  list D1, D2;
+  int t;
+  for (t=1; t<=4; t++)
+  {
+    if (haveK) { D1 = betaDirect(f,B,0,#[2]); } else { D1 = betaDirect(f,B); }
+    if (D1[6]=="ok") { break; }
+  }
+  if (D1[6]!="ok") { return(D1); }
+  for (t=1; t<=4; t++)
+  {
+    if (haveK) { D2 = betaDirect(f,B,0,#[2]); } else { D2 = betaDirect(f,B); }
+    if (D2[6]=="ok") { break; }
+  }
+  if (D2[6]!="ok") { return(D2); }
+  if (D1[1]!=D2[1] || D1[2]!=D2[2] || D1[3]!=D2[3] || D1[4]!=D2[4] || D1[5]!=D2[5])
+  {
+    D1[6] = "FAIL: disagreement between coordinate systems: beta "
+            +string(D1[1])+" vs "+string(D2[1]);
+  }
+  return(D1);
+}
+///////////////////////////////////////////////////////////////////////////////
+///////////////////////////////////////////////////////////////////////////////
+
+static proc qfail(string why)
+{
+  return(list(-1,-1,-1,-1,"NOT APPLICABLE: "+why));
+}
+
+proc betaQH(poly f, intvec w)
+"USAGE:   betaQH(f,w);   f in 3 variables, weighted homogeneous for the
+         positive weights w = intvec(w1,w2,w3)
+RETURN:  list Q with
+           Q[1]  int     beta_f            (-1 if not applicable)
+           Q[2]  int     mu^o, the transversal Milnor number along Sigma f
+           Q[3]  int     d, the weighted degree of f
+           Q[4]  int     1 if Sigma f is smooth, 0 if not
+           Q[5]  string  status: \"ok\" or \"NOT APPLICABLE: ...\"
+NOTE:    Closed formula, valid when the weights are pairwise coprime and
+         Sigma f is the closure of ONE C^*-orbit through a point with at least
+         two nonzero coordinates (not a coordinate axis):
+             beta_f = prod_i (d/w_i - 1) - (d-1) mu^o.
+         Every hypothesis is checked exactly; if one fails, the status says
+         which, and betaDirect should be used instead.
+         mu^o is computed in the chart x_i = 1 (x_i a coordinate not vanishing
+         on Sigma f): the slice is transversal to the orbit, Sigma f meets it
+         in exactly w_i points, and mu^o = (total Milnor number of f(x_i=1)
+         at these points)/w_i.  No polar curve is computed.
+         Reference: the formula is the second form of Theorem C in
+         H. Sarnelli, Massey's beta-invariant of weighted homogeneous
+         functions on C^3.
+EXAMPLE: example betaQH; shows an example
+"
+{
+  if (!isLocalOrd()) { ERROR("beta.lib: basering must have a local ordering"); }
+  if (char(basering)!=0) { ERROR("beta.lib: characteristic 0 only"); }
+  if (nvars(basering)!=3) { return(qfail("betaQH needs exactly 3 variables")); }
+  if (size(w)!=3) { ERROR("beta.lib: betaQH needs 3 weights"); }
+  int i, j, k;
+  for (i=1; i<=3; i++) { if (w[i]<=0) { return(qfail("weights must be positive")); } }
+  for (i=1; i<=3; i++)
+  {
+    for (j=i+1; j<=3; j++)
+    {
+      if (gcd(w[i],w[j])!=1) { return(qfail("weights not pairwise coprime")); }
+    }
+  }
+  int d = deg(f,w);
+  if (d<=0) { return(qfail("f is constant")); }
+  if (jet(f,d-1,w)!=0) { return(qfail("f is not weighted homogeneous for w")); }
+
+  def R = basering;
+  execute("ring Rq_ = 0,("+varstr(R)+"),dp;");
+  poly Fg = imap(R,f);
+  list mp = minAssGTZ(jacob(Fg));
+  list K1;
+  int dk;
+  for (k=1; k<=size(mp); k++)
+  {
+    dk = dim(std(mp[k]));
+    if (dk>=2) { setring R; return(qfail("Sigma f has a component of dimension >= 2")); }
+    if (dk==1) { K1[size(K1)+1] = mp[k]; }
+  }
+  if (size(K1)==0) { setring R; return(qfail("Sigma f is 0-dimensional")); }
+  if (size(K1)>1) { setring R; return(qfail("Sigma f has more than one component over Q")); }
+  ideal K = K1[1];
+  ideal sK = std(K);
+  // the support of the orbit: coordinates not vanishing on Sigma f
+  intvec supp;
+  int ns = 0;
+  for (i=1; i<=3; i++)
+  {
+    if (reduce(var(i),sK)!=0) { ns++; supp[ns] = i; }
+  }
+  if (ns<=1) { setring R; return(qfail("Sigma f is a coordinate axis")); }
+  // chart coordinate: the support coordinate of smallest weight
+  int ic = supp[1];
+  for (k=2; k<=ns; k++) { if (w[supp[k]]<w[ic]) { ic = supp[k]; } }
+  // smoothness of the orbit closure: the smallest support weight divides the others
+  int smooth = 1;
+  for (k=1; k<=ns; k++) { if (w[supp[k]] % w[ic] != 0) { smooth = 0; } }
+  // one orbit with trivial stabiliser meets x_ic = 1 in exactly w_ic points
+  ideal KS = K, var(ic)-1;
+  int npts = vdim(std(KS));
+  if (npts!=w[ic]) { setring R; return(qfail("Sigma f is not a single orbit closure over C")); }
+
+  // the chart x_ic = 1
+  poly g = subst(Fg, var(ic), 1);
+  ideal IS = subst(K, var(ic), 1);
+  string others = "";
+  for (i=1; i<=3; i++)
+  {
+    if (i!=ic) { if (size(others)>0) { others = others+","; } others = others+string(var(i)); }
+  }
+  execute("ring Rc_ = 0,("+others+"),dp;");
+  poly gc = imap(Rq_, g);
+  ideal ISc = radical(imap(Rq_, IS));
+  ideal J = jacob(gc);
+  int tot = vdim(std(J));
+  int loc;
+  if (tot>=0)
+  {
+    ideal A = sat(J, ISc);
+    loc = tot - vdim(std(A));
+  }
+  else
+  {
+    // local length at the points: J + IS^N stabilises (Nakayama)
+    int a = vdim(std(J+ISc));
+    int b;
+    int N = 1;
+    while (1)
+    {
+      N++;
+      b = vdim(std(J+ISc^N));
+      if (b==a) { break; }
+      a = b;
+      if (N>500) { setring R; return(qfail("local length did not stabilise")); }
+    }
+    loc = a;
+  }
+  setring R;
+  if (loc<=0 || loc % w[ic] != 0) { return(qfail("transversal Milnor number not integral")); }
+  int mu0 = loc div w[ic];
+  // beta = prod(d - w_i)/(w1 w2 w3) - (d-1) mu0, exactly
+  bigint num = bigint(d-w[1])*bigint(d-w[2])*bigint(d-w[3]);
+  bigint den = bigint(w[1])*bigint(w[2])*bigint(w[3]);
+  bigint bn = num - bigint(d-1)*bigint(mu0)*den;
+  if (bn % den != 0) { return(qfail("formula gives a non-integer; hypotheses violated")); }
+  int bet = int(bn div den);
+  string st = "ok";
+  if (bet<0) { st = "FAIL: beta < 0 (impossible)"; }
+  return(list(bet, mu0, d, smooth, st));
+}
+example
+{ "EXAMPLE:"; echo=2;
+  ring R = 0,(x,y,z),ds;
+  // Theorem B of the reference with k = 1: weights (3,4,5), beta = 8
+  betaQH(z^3+x*y^3-3*x^2*y*z+x^5, intvec(3,4,5));
+  // not applicable (weights 2,3,6 are not pairwise coprime): use betaDirect
+  betaQH(z^2+(y^2-x^3)^2, intvec(2,3,6));
+}

@@ -1,0 +1,97 @@
+// bench.sing -- METHOD Q (betaQH) versus METHOD D (betaDirect, components given)
+// on random weighted homogeneous f of degree d in the k-th symbolic power of
+// the ideal of the monomial curve C = (t^w1, t^w2, t^w3), so that f is singular
+// along C.  One line per case goes to bench.out (written as soon as it is known).
+// Run (from bench/):  Singular -q bench.sing < /dev/null   (all cases)
+//   or one case:      Singular -q -c "int CASE=n;" bench.sing < /dev/null
+//   bash run_cases.sh FIRST LAST runs cases one process each (10 min, 4 GB)
+LIB "../beta.lib";
+system("--random", 20261207);
+system("--ticks-per-sec", 1000);
+
+proc curveIdeal(intvec w)
+{
+  def R = basering;
+  ring Rt = 0,(x,y,z,t),dp;
+  ideal E = x-t^w[1], y-t^w[2], z-t^w[3];
+  ideal I = eliminate(E, t);
+  setring R;
+  ideal IC = imap(Rt, I);
+  return(IC);
+}
+
+proc randSym(intvec w, int k, int d, ideal I)
+// random member of degree d of the k-th symbolic power sat(I^k, m)
+{
+  ideal J = sat(I^k, maxideal(1));
+  int i, j, e, c;
+  poly f = 0;
+  ideal mons;
+  for (i=1; i<=size(J); i++)
+  {
+    e = d - deg(J[i], w);
+    if (e>=0)
+    {
+      if (e==0) { mons = ideal(1); } else { mons = weightKB(std(ideal(0)), e, list(w)); }
+      for (j=1; j<=size(mons); j++)
+      {
+        c = random(-9,9);
+        f = f + c*mons[j]*J[i];
+      }
+    }
+  }
+  return(f);
+}
+
+ring Rg = 0,(x,y,z),dp;
+// (w, k, d, beta recorded in the earlier search by the Le-Iomdin method)
+list cases =
+  list(intvec(3,4,5),2,15,8),    list(intvec(3,7,8),2,24,11),   list(intvec(4,5,7),2,25,30),
+  list(intvec(3,4,5),3,23,26),   list(intvec(3,10,11),2,33,14), list(intvec(4,5,7),3,35,50),
+  list(intvec(4,7,13),2,39,42),  list(intvec(5,7,11),2,40,48),  list(intvec(3,13,14),2,42,17),
+  list(intvec(4,5,11),3,44,62),  list(intvec(4,5,7),4,47,102),  list(intvec(3,16,17),2,51,20),
+  list(intvec(4,11,17),2,55,60), list(intvec(4,7,13),3,56,81),  list(intvec(4,5,11),4,59,126),
+  list(intvec(3,19,20),2,60,23), list(intvec(4,7,9),4,63,150),  list(intvec(7,8,19),2,64,72),
+  list(intvec(5,13,19),2,70,84), list(intvec(4,9,19),3,76,102), list(intvec(5,7,11),4,77,180),
+  list(intvec(5,7,18),3,77,168), list(intvec(4,7,9),5,79,252),  list(intvec(4,13,19),3,95,198),
+  list(intvec(5,11,18),3,95,212),list(intvec(4,7,13),5,95,300), list(intvec(7,9,10),4,100,318),
+  list(intvec(3,4,5),5,39,106);
+int nc = size(cases);
+int i, t0, tq, td, k, d, eb;
+intvec w;
+string line;
+// run all cases, or only case CASE when started as  Singular -c "int CASE=n;" bench.sing
+int i0 = 1;
+int i1 = nc;
+if (defined(CASE)) { i0 = CASE; i1 = CASE; }
+else { write(":w bench.out", "w | k | d | recorded | betaQH | ms | betaDirect | ms | lam0 | lam1 | sigma | status"); }
+for (i=i0; i<=i1; i++)
+{
+  setring Rg;
+  w = cases[i][1]; k = cases[i][2]; d = cases[i][3]; eb = cases[i][4];
+  ideal I = curveIdeal(w);
+  poly fg = randSym(w, k, d, I);
+  ring Rl = 0,(x,y,z),ds;
+  poly f = imap(Rg, fg);
+  ideal Il = imap(Rg, I);
+  t0 = rtimer; list Q = betaQH(f, w); tq = rtimer - t0;
+  if (Q[5]!="ok")
+  {
+    line = string(w)+" | "+string(k)+" | "+string(d)+" | "+string(eb)+" | "+Q[5]+" | "+string(tq);
+    write(":a bench.out", line);
+  }
+  else
+  {
+    write(":a bench_polys.txt", string(w)+";"+string(d)+";"+string(Q[1])+";"+string(f));
+    write(":a bench_qh.out", string(w)+" | "+string(k)+" | "+string(d)+" | "+string(eb)+" | "+string(Q[1])+" | "+string(tq));
+    if (defined(QHONLY)) { setring Rg; kill Rl; kill I, fg; break; }
+    t0 = rtimer; list D = betaDirect(f, 5, 0, list(Il)); td = rtimer - t0;
+    line = string(w)+" | "+string(k)+" | "+string(d)+" | "+string(eb)+" | "+string(Q[1])+" | "+string(tq)+" | "
+         +string(D[1])+" | "+string(td)+" | "+string(D[2])+" | "+string(D[3])+" | "
+         +string(D[4])+" | "+D[6];
+    write(":a bench.out", line);
+  }
+  setring Rg; kill Rl; kill I, fg;
+}
+if (!defined(CASE)) { write(":a bench.out", "DONE"); }
+exit;

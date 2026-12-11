@@ -1,0 +1,7 @@
+bench/beta.lib
+bench/bench.log
+*.aux
+*.log
+*.out.bak
+*.synctex.gz
+*.pdf

@@ -1,0 +1,15 @@
+// branch_test.sing -- branch counting must not merge branches with a common
+// tangent: two smooth branches (t,t^2,+-sqrt2 t^3) tangent to the x-axis
+LIB "../beta.lib";
+system("--random",7);
+ring R = 0,(x,y,z),ds;
+// Sigma f = V(y - x^2, z^2 - 2x^6): prime over Q, two branches z = +-sqrt2 x^3
+ideal K = y-x^2, z^2-2*x^6;
+poly f = (y-x^2)^2 + (z^2-2*x^6)^2;
+list D = betaSure(f, 5, list(K));
+printBetaD(D);
+// expected: one Q-component with 2 analytic branches
+int li = betaLI(f, D);
+"Le-Iomdin check: "+string(li);
+if (D[6]=="ok" && D[7][1][2]==2 && li==1) { "branches=2  PASS"; } else { "FAIL"; }
+exit;
